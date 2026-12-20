@@ -1,0 +1,31 @@
+[project]
+name = "airpointer"
+version = "1.0.0"
+description = "Real-time, touchless desktop control powered by computer vision and intelligent hand gestures."
+requires-python = ">=3.13,<3.14"
+readme = "README.md"
+license = "MIT"
+dependencies = [
+    "mediapipe==1.5.0",
+    "numpy==2.5.5",
+    "opencv-contrib-python==5.1.0.95",
+    "PySide6-Essentials==6.12.1",
+    "psutil==7.2.2",
+]
+
+[project.optional-dependencies]
+build = ["pyinstaller==6.22.3"]
+
+[project.urls]
+Repository = "https://github.com/ThechillBoy/AirPointer"
+Issues = "https://github.com/ThechillBoy/AirPointer/issues"
+
+[tool.ruff]
+line-length = 105
+target-version = "py313"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools]
+packages = ["airpointer"]

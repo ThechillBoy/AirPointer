@@ -1,0 +1,198 @@
+"""No live keyboard or mouse injection. The Win32 emitter is replaced in full."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from PySide6.QtWidgets import QApplication
+import numpy as np
+from airpointer.app import Window
+from airpointer.camera import Pipeline, Result
+from airpointer.config import Settings
+from airpointer.recognition import recognize
+from airpointer.tracking import Hand
+from airpointer.windows import Output
+
+
+class SafetyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "cfg.json"
+        self.w = Window(self.path)
+        self.addCleanup(self.w.close)
+        self.native = Mock()
+        self.native.busy.return_value = False
+        self.guard = Mock(state=bytearray(4))
+        self.w.guard = self.guard
+        self.w.output = Output(self.native, self.guard)
+        with patch.object(Pipeline, "start"):
+            self.w.start()
+        self.w.timer.stop()
+
+    def frame(self, age=0):
+        self.w.pipe.output.put(Result(np.zeros((240, 320, 3), np.uint8), [],
+                                      perf_counter() - age, None, None, 0., "fixture", 0))
+        self.w.poll()
+
+    def drag(self):
+        self.frame()
+        self.w.output.arm()
+        self.w.output.apply([("down", "Left")])
+        self.assertTrue(self.guard.state[0])
+
+    def test_no_implicit_activation(self):
+        self.frame()
+        self.assertTrue(self.w.live)
+        self.assertFalse(self.w.armed)
+        self.native.send.assert_not_called()
+        self.native.move.assert_not_called()
+
+    def test_stop_releases(self):
+        self.drag()
+        self.w.stop()
+        self.assertFalse(self.guard.state[0])
+        self.assertFalse(self.w.armed)
+        self.assertTrue(all(v.frame is None for v in self.w.views))
+
+    def test_navigation_disarms(self):
+        self.drag()
+        self.w.navigate(1, False)
+        self.assertFalse(self.w.armed)
+        self.assertFalse(self.guard.state[0])
+        self.w.navigate(0, False)
+        self.assertFalse(self.w.armed)
+
+    def test_dashboard_hand_switch_releases_and_syncs(self):
+        self.drag()
+        self.w.primary_hand.activated.emit(self.w.primary_hand.findData("Left"))
+        self.assertFalse(self.w.armed)
+        self.assertFalse(self.guard.state[0])
+        self.assertEqual(self.w.fields["dominant"].currentData(), "Left")
+        self.assertIn("Resume control", self.w.subtitle.text())
+        self.w.change("dominant", "Right")
+        self.assertEqual(self.w.primary_hand.currentData(), "Right")
+
+    def test_capture_failure(self):
+        self.drag()
+        self.w.pipe.errors.put("Read failure")
+        self.w.pipe.cancel.set()
+        self.w.poll()
+        self.assertIsNone(self.w.pipe)
+        self.assertFalse(self.guard.state[0])
+        self.assertIn("Read failure", self.w.alert.text())
+
+    def test_cancel_without_error_disarms(self):
+        self.drag()
+        self.w.pipe.cancel.set()
+        self.w.poll()
+        self.assertFalse(self.w.armed)
+        self.assertFalse(self.guard.state[0])
+        self.assertIsNone(self.w.pipe)
+
+    def test_stop_discards_pointer_history(self):
+        self.w.machine.cursor.last = (400, 260)
+        self.w.machine.last_palm = (.4, .5)
+        self.w.stop()
+        self.assertIsNone(self.w.machine.cursor.last)
+        self.assertIsNone(self.w.machine.last_palm)
+
+    def test_freeze(self):
+        self.drag()
+        self.w.last_frame -= .5
+        self.w.poll()
+        self.assertIsNone(self.w.pipe)
+        self.assertFalse(self.w.armed)
+        self.assertFalse(self.guard.state[0])
+
+    def test_expired_result(self):
+        self.frame(.25)
+        self.assertFalse(self.w.live)
+
+    def test_unavailable_shortcut(self):
+        self.frame()
+        self.w.pending = True
+        self.w.hotkey = Mock(registered=False)
+        self.w.hotkey.tripped.is_set.return_value = False
+        self.w.check_safety(perf_counter())
+        self.assertFalse(self.w.armed)
+        self.assertIn("Shortcut unavailable", self.w.alert.text())
+
+    def test_emergency(self):
+        self.drag()
+        self.w.hotkey = Mock()
+        self.w.check_safety(perf_counter())
+        self.assertIsNone(self.w.pipe)
+        self.assertFalse(self.guard.state[0])
+        self.assertFalse(self.w.armed)
+
+    def test_settings_round_trip(self):
+        self.w.change("area", (.2, .2, .8, .8))
+        self.w.change("smoothing", .42)
+        self.w.change("palm", "Disabled")
+        self.w.save()
+        cfg = Settings.load(self.path)
+        self.assertEqual(cfg.area, (.2, .2, .8, .8))
+        self.assertEqual(cfg.bindings["fist"], "Disabled")
+        self.assertEqual(cfg.smoothing, .42)
+
+    def test_corrupt_preferences(self):
+        self.path.write_text("bad JSON")
+        another = Window(self.path)
+        try:
+            self.assertEqual(another.cfg, Settings())
+            self.assertIn("Using defaults", another.alert.text())
+        finally:
+            another.close()
+
+    def test_busy_desktop(self):
+        self.w.output.arm()
+        self.native.busy.return_value = True
+        self.w.output.apply([("move", (42, 24)), ("click", "Left")])
+        self.native.move.assert_not_called()
+        self.native.send.assert_not_called()
+
+    def test_failed_press_cleanup(self):
+        self.w.output.arm()
+        self.native.send.side_effect = [OSError("input failed"), None]
+        with self.assertRaises(OSError):
+            self.w.output.apply([("down", "Left")])
+        self.assertFalse(self.guard.state[0])
+        self.assertFalse(self.w.armed)
+        self.assertEqual(self.native.send.call_count, 2)
+
+
+class GeometryTests(unittest.TestCase):
+    def hand(self, gap):
+        p = np.zeros((21, 3))
+        p[5, 0] = -.35
+        p[17, 0] = .35
+        p[[5, 9, 13, 17], 1] = 1.
+        p[[6, 10, 14, 18], 1] = 1.3
+        p[[8, 12, 16, 20], 1] = (1.65, 1.6, 1.7, 1.6)
+        p[8, 0] = -.35
+        p[12, 0] = .3
+        p[4] = p[8] + (0, gap, 0)
+        return Hand("Right", .99, p, 1.)
+
+    def test_pinch_scale_and_hysteresis(self):
+        hand = self.hand(.26)
+        self.assertEqual(recognize(hand, .32).name, "index")
+        hand.points[:] *= .25
+        self.assertEqual(recognize(hand, .32).name, "index")
+        self.assertNotEqual(recognize(self.hand(.38), .32).name, "index")
+        self.assertEqual(recognize(self.hand(.38), .32, "index").name, "index")
+        self.assertNotEqual(recognize(self.hand(.50), .32, "index").name, "index")
+
+    def test_fist_beats_held_pinch(self):
+        hand = self.hand(.14)
+        hand.points[[4, 8, 12, 16, 20], 1] = .75
+        self.assertEqual(recognize(hand, .32, "index").name, "fist")
