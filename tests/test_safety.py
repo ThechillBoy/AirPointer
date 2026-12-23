@@ -8,12 +8,14 @@ from unittest.mock import Mock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 import numpy as np
 from airpointer.app import Window
 from airpointer.camera import Pipeline, Result
 from airpointer.config import Settings
-from airpointer.recognition import recognize
+from airpointer.recognition import Pose, recognize
 from airpointer.tracking import Hand
 from airpointer.windows import Output
 
@@ -38,8 +40,8 @@ class SafetyTests(unittest.TestCase):
             self.w.start()
         self.w.timer.stop()
 
-    def frame(self, age=0):
-        self.w.pipe.output.put(Result(np.zeros((240, 320, 3), np.uint8), [],
+    def frame(self, age=0, hands=()):
+        self.w.pipe.output.put(Result(np.zeros((240, 320, 3), np.uint8), hands,
                                       perf_counter() - age, None, None, 0., "fixture", 0))
         self.w.poll()
 
@@ -126,6 +128,24 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(self.w.armed)
         self.assertIn("Shortcut unavailable", self.w.alert.text())
 
+    def test_hotkey_start_failure_stops_preview(self):
+        self.frame()
+        self.guard.child.poll.return_value = None
+        with patch("airpointer.app.Hotkey.start", side_effect=RuntimeError("start failed")):
+            self.w.arm()
+        self.assertIsNone(self.w.pipe)
+        self.assertIn("start failed", self.w.alert.text())
+
+    def test_watchdog_restart_failure_drops_closed_output(self):
+        self.frame()
+        self.guard.child.poll.return_value = 1
+        self.guard.close.side_effect = self.guard.state.clear
+        with patch("airpointer.app.Watchdog", side_effect=OSError("restart failed")):
+            self.w.arm()
+        self.assertIsNone(self.w.pipe)
+        self.assertIsNone(self.w.output)
+        self.assertIn("restart failed", self.w.alert.text())
+
     def test_emergency(self):
         self.drag()
         self.w.hotkey = Mock()
@@ -144,6 +164,38 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(cfg.bindings["fist"], "Disabled")
         self.assertEqual(cfg.smoothing, .42)
 
+    def test_settings_retry_clears_previous_error(self):
+        dialog = "airpointer.app.QFileDialog"
+        with patch(dialog + ".getOpenFileName", return_value=(str(self.path), "")):
+            self.w.import_config()
+            self.assertFalse(self.w.alert.isHidden())
+            self.w.save()
+            self.assertFalse(self.w.alert.isHidden())
+            self.w.import_config()
+            self.assertTrue(self.w.alert.isHidden())
+        with patch(dialog + ".getSaveFileName", return_value=(str(self.path), "")):
+            with patch.object(Settings, "save", side_effect=OSError("write failed")):
+                self.w.export_config()
+            self.assertFalse(self.w.alert.isHidden())
+            self.w.export_config()
+            self.assertTrue(self.w.alert.isHidden())
+
+    def test_calibration_preview_with_landmarks(self):
+        view = self.w.area_view
+        view.resize(400, 300)
+        hand = Hand("Right", 1., np.full((21, 3), .5), 4/3)
+        frame = np.full((300, 400, 3), 255, np.uint8)
+        view.show_frame(Result(frame, [hand], 0, None, None, 0, "fixture", 0))
+        image = view.grab().toImage()
+        self.assertGreater(image.pixelColor(image.width() // 4, image.height() // 4).red(), 200)
+
+    def test_calibration_accepts_exact_minimum(self):
+        view = self.w.area_view
+        view.resize(400, 300)
+        QTest.mousePress(view, Qt.LeftButton, pos=QPoint(80, 60))
+        QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(140, 105))
+        self.assertEqual(self.w.cfg.area, (.2, .2, .35, .35))
+
     def test_corrupt_preferences(self):
         self.path.write_text("bad JSON")
         another = Window(self.path)
@@ -159,6 +211,20 @@ class SafetyTests(unittest.TestCase):
         self.w.output.apply([("move", (42, 24)), ("click", "Left")])
         self.native.move.assert_not_called()
         self.native.send.assert_not_called()
+
+    def test_stationary_target_after_blocked_move(self):
+        self.w.output.arm()
+        self.native.busy.return_value = True
+        hand = Hand("Right", 1., np.zeros((21, 3)), 4/3)
+        point = Pose("point", (.5, .5), (.5, .5), 1., 1.)
+        with patch("airpointer.gestures.recognize", return_value=point):
+            self.frame(.15, [hand])
+            self.frame(.10, [hand])
+            self.native.move.assert_not_called()
+            self.native.busy.return_value = False
+            self.frame(.05, [hand])
+            self.frame(0, [hand])
+        self.native.move.assert_called_once_with(self.w.machine.cursor.last)
 
     def test_failed_press_cleanup(self):
         self.w.output.arm()

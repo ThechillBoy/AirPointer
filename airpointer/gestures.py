@@ -24,7 +24,6 @@ class Machine:
         self.pinched = False
         self.ready = False
         self.cursor.reset()
-        self.last_tip = None
         self.last_palm = None
         self.label = "Waiting for hand"
         self.action = ""
@@ -69,6 +68,9 @@ class Machine:
             name = "alt_" + other.name
         out = []
         if name != self.candidate:
+            # A returning second hand needs a fresh motion origin.
+            if self.active and self.active.startswith("alt_"):
+                self.active = None
             self.candidate, self.since, self.count = name, now, 1
         else:
             self.count += 1
@@ -80,7 +82,7 @@ class Machine:
                 self.pinched = False
                 self.active = None
                 self.ready = False
-                self.cursor.reset()
+                self.cursor.reset(keep_position=True)
                 return [("up", None)]
             # Click only after a clear release, never on loss or a competing pinch.
             if self.pinched:
@@ -90,7 +92,9 @@ class Machine:
                     self.ready = False
                 elif age >= .035 and self.count >= 2:
                     gap = pose.index_gap if self.active == "index" else pose.middle_gap
-                    if (gap > self.cfg.pinch + .12 and now - self.press_time < self.cfg.hold_ms / 1000
+                    # Release confirmation time is not part of the pinch.
+                    if (gap > self.cfg.pinch + .12
+                            and self.since - self.press_time < self.cfg.hold_ms / 1000
                             and dist(self.anchor, pose.palm) < .09):
                         out = self.fire(self.cfg.bindings[self.active], now)
                     self.active = None
@@ -144,12 +148,12 @@ class Machine:
             if drag != DISABLED:
                 if not self.dragging:
                     self.dragging = True
+                    self.drag_base = self.cursor.drag_origin() if self.cursor.last else self.pinch_tip
                     out.append(("down", drag.split()[0]))
-                base = self.last_tip or self.pinch_tip
-                target = tuple(a + b - c for a, b, c in zip(base, pose.tip, self.pinch_tip))
+                coords = zip(self.drag_base, pose.tip, self.pinch_tip)
+                target = tuple(base + (tip - start) for base, tip, start in coords)
                 self.move(target, now, out)
         elif self.action == "Move cursor":
-            self.last_tip = pose.tip
             self.move(pose.tip, now, out)
         elif self.action in ("Vertical scroll", "Horizontal scroll", "Volume", "Switch by swipe"):
             out.extend(self.motion(pose.palm, now))

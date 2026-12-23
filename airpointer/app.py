@@ -33,6 +33,7 @@ class Window(QMainWindow, Pages):
             error = f"Could not read preferences. Using defaults. {exc}"
         self.pipe = self.guard = self.output = self.hotkey = None
         self.pending = self.paused = self.live = self.closing = False
+        self.warning_source = None
         self.retired = []
         self.screens = displays()
         self.last_frame = self.started = 0.
@@ -140,8 +141,9 @@ class Window(QMainWindow, Pages):
     def save(self):
         try:
             self.cfg.save(self.path)
+            self.clear_warning("save")
         except (OSError, ValueError) as exc:
-            self.warn(f"Could not save preferences. {exc}")
+            self.warn(f"Could not save preferences. {exc}", "save")
 
     def import_config(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import settings", "", "JSON files (*.json)")
@@ -149,8 +151,9 @@ class Window(QMainWindow, Pages):
             try:
                 cfg = Settings.load(Path(path))
             except (OSError, ValueError, RecursionError) as exc:
-                self.warn(f"Import failed. {exc}")
+                self.warn(f"Import failed. {exc}", "import")
                 return
+            self.clear_warning("import")
             self.stop()
             self.cfg = cfg
             self.refresh()
@@ -162,9 +165,10 @@ class Window(QMainWindow, Pages):
         if path:
             try:
                 self.cfg.save(Path(path))
+                self.clear_warning("export")
                 self.diag.write("Preferences exported.")
             except (OSError, ValueError) as exc:
-                self.warn(f"Export failed. {exc}")
+                self.warn(f"Export failed. {exc}", "export")
 
     def toggle_overlay(self, checked):
         for view in self.views:
@@ -228,10 +232,15 @@ class Window(QMainWindow, Pages):
                                   if self.armed else
                                   f"Cursor off. Click {self.enable.text()} to move the Windows pointer.")
 
-    def warn(self, message):
+    def warn(self, message, source=None):
+        self.warning_source = source
         self.alert.setText(message[:260])
         self.alert.show()
         self.diag.write(message)
+
+    def clear_warning(self, source):
+        if self.warning_source == source:
+            self.alert.hide()
 
     def start(self):
         if self.pipe:
@@ -258,10 +267,13 @@ class Window(QMainWindow, Pages):
             if not self.guard or self.guard.child.poll() is not None:
                 if self.guard:
                     self.guard.close()
+                    self.guard = self.output = None
                 self.guard = Watchdog()
+            if self.output is None:
                 self.output = Output(Win32(), self.guard)
-            self.hotkey = Hotkey(self.cfg.shortcut, self.output)
-            self.hotkey.start()
+            hotkey = Hotkey(self.cfg.shortcut, self.output)
+            hotkey.start()
+            self.hotkey = hotkey
             self.pending = True
             self.request_time = perf_counter()
             self.status()
@@ -357,7 +369,9 @@ class Window(QMainWindow, Pages):
             paused = self.machine.paused
             events = self.machine.process(result.hands, result.stamp)
             if self.armed and self.stack.currentIndex() == 0 and not self.pipe.cancel.is_set():
-                self.output.apply(events)
+                if not self.output.apply(events):
+                    # Discard blocked moves and drags so they cannot affect the next gesture.
+                    self.machine.lost()
             if paused != self.machine.paused:
                 self.status()
             self.render_result(result, events)

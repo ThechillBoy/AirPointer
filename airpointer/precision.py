@@ -1,6 +1,6 @@
 """Map normalized camera positions into inclusive physical-pixel bounds."""
 from dataclasses import dataclass
-from math import dist, pi
+from math import dist, pi, sqrt
 
 
 @dataclass(frozen=True)
@@ -69,9 +69,27 @@ class Cursor:
         self.screen = bounds(screens)
         self.reset()
 
-    def reset(self):
+    def reset(self, *, keep_position=False):
         self.filter = OneEuro()
-        self.last = None
+        if not keep_position:
+            self.last = None
+
+    def drag_origin(self):
+        """Invert map_point at the last pixel sent, including smoothing and screen clamping."""
+        screen, gain = self.screen, self.settings.sensitivity
+        left, top, right, bottom = self.settings.area
+
+        def axis(pixel, length, start, end):
+            u = 2 * pixel / max(1, length - 1) - 1
+            if gain < 1:
+                # Solve |u| = gain * t + (1 - gain) * t² for the absolute displacement t.
+                u = 2 * u / (gain + sqrt(gain * gain + 4 * (1 - gain) * abs(u)))
+            else:
+                u /= gain
+            return start + (u + 1) * .5 * (end - start)
+
+        x, y = self.last
+        return axis(x - screen.x, screen.w, left, right), axis(y - screen.y, screen.h, top, bottom)
 
     def update(self, point, now):
         cfg = self.settings

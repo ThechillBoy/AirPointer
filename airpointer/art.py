@@ -4,6 +4,7 @@ from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap
                            QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QWidget
+from .config import MIN_AREA_SPAN
 from .tracking import EDGES
 
 CYAN = "#59e4e0"
@@ -120,7 +121,7 @@ class View(QWidget):
         if self.start:
             self.mouseMoveEvent(event)
             x, y, r, b = self.box
-            if min(r - x, b - y) >= .15:
+            if min(r - x, b - y) >= MIN_AREA_SPAN:
                 self.calibrated.emit(self.box)
             self.start = self.box = None
             self.update()
@@ -177,6 +178,7 @@ class View(QWidget):
             l, t, a, b = self.box or self.area
             box = QRectF(point(l, t), point(a, b))
             p.setPen(QPen(QColor(CYAN), 1.5, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
             p.drawRect(r)
             p.fillRect(box, QColor(50, 210, 210, 32))
             p.drawRect(box)

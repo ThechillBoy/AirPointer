@@ -98,10 +98,10 @@ class Output:
             self.armed = False
             self.release()
 
-    def apply(self, actions):
+    def apply(self, actions) -> bool:
         with self.lock:
             if not self.armed:
-                return
+                return False
             if not self.guard.ready():
                 self.disarm()
                 raise RuntimeError("Safety process stopped. Restart AirPointer.")
@@ -111,7 +111,7 @@ class Output:
                     if action == "up":
                         self.release()
                     elif not self.guard.state[0] and self.native.busy():
-                        return
+                        return False
                     elif action == "move":
                         self.native.move(value)
                     elif action in ("down", "click"):
@@ -131,6 +131,7 @@ class Output:
                     elif action == "media":
                         code = {"up": 0xAF, "down": 0xAE, "play": 0xB3}[value]
                         self.native.send(key(code), key(code, True))
+                return True
             except Exception:
                 self.disarm()
                 raise

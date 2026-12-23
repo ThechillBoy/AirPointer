@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 DISABLED = "Disabled"
+MIN_AREA_SPAN = .1499  # Allow for rounding at the 15% boundary.
 TAPS = ("Left click", "Right click", "Play / pause", "Switch app")
 MOTIONS = ("Vertical scroll", "Horizontal scroll", "Volume", "Switch by swipe")
 BINDINGS = {
@@ -78,7 +79,7 @@ class Settings:
                 type(x) in (int, float) and 0 <= x <= 1 for x in cfg.area):
             raise ValueError("Invalid tracking area")
         l, t, r, b = cfg.area
-        if min(r - l, b - t) < .1499:
+        if min(r - l, b - t) < MIN_AREA_SPAN:
             raise ValueError("Select at least 15% of the width and height")
         cfg.area = tuple(cfg.area)
         if not isinstance(cfg.bindings, dict) or cfg.bindings.keys() != BINDINGS.keys():

@@ -20,10 +20,10 @@ class TestGestures(unittest.TestCase):
         self.m = Machine(self.cfg, [Display(0, 0, 1920, 1080)])
         self.time = 0
 
-    def feed(self, main, n=4, alt=None, **kwargs):
+    def feed(self, main, n=4, alt=None, dt=.04, **kwargs):
         actions = []
         for _ in range(n):
-            self.time += .04
+            self.time += dt
             actions += self.m.step(pose(main, **kwargs), alt, self.time)
         return actions
 
@@ -31,6 +31,14 @@ class TestGestures(unittest.TestCase):
         self.feed("point")
         self.assertFalse(self.feed("index"))
         self.assertEqual(self.feed("neutral", 6), [("click", "Left")])
+
+    def test_release_before_drag_delay_at_15_fps(self):
+        self.cfg.hold_ms = 250
+        for pinch, button in (("index", "Left"), ("middle", "Right")):
+            with self.subTest(pinch=pinch):
+                self.feed("point", dt=1/15)
+                self.assertFalse(self.feed(pinch, 3, dt=1/15))
+                self.assertEqual(self.feed("neutral", 2, dt=1/15), [("click", button)])
 
     def test_cooldown(self):
         self.cfg.cooldown = 1000
@@ -98,6 +106,20 @@ class TestGestures(unittest.TestCase):
         self.feed("index", 14)
         self.assertEqual(self.feed("neutral"), [("up", None)])
 
+    def test_drag_starts_at_last_pointer_pixel(self):
+        for gain in (.5, 1., 1.5):
+            with self.subTest(gain=gain):
+                self.m.lost()
+                self.cfg.sensitivity = gain
+                self.feed("point", x=.3)
+                pointer = self.feed("point", 1, x=.5)[-1][1]
+                self.assertIn(("down", "Left"), self.feed("index", 14, x=.5))
+                self.assertEqual(self.m.cursor.last, pointer)
+                drop = self.feed("index", 1, x=.6)[-1][1]
+                self.feed("palm", 6, x=.6)
+                self.assertIn(("down", "Left"), self.feed("index", 14, x=.6))
+                self.assertEqual(self.m.cursor.last, drop)
+
     def test_drop_clears_pending_tap_immediately(self):
         self.feed("point")
         self.feed("index", 16)
@@ -130,6 +152,14 @@ class TestGestures(unittest.TestCase):
         self.assertFalse(self.feed("point", alt=pose("middle"))[1:])
         self.feed("palm", alt=pose("two"))
         self.assertEqual(self.feed("palm", alt=pose("two", x=.56)), [("horizontal", 120)])
+
+    def test_secondary_reappearing_is_not_a_swipe(self):
+        self.cfg.secondary = True
+        self.feed("palm", 6)
+        self.feed("palm", alt=pose("point", x=.25))
+        self.feed("palm", 2)
+        self.assertFalse(self.feed("palm", alt=pose("point", x=.55)))
+        self.assertEqual(self.feed("palm", alt=pose("point", x=.75)), [("switch", None)])
 
 
 class TestInfrastructure(unittest.TestCase):
