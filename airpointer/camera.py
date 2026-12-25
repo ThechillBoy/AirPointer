@@ -77,10 +77,11 @@ def open_device(settings, cancel):
                 if not cap.open(idx, api):
                     continue
                 w, h = map(int, settings.resolution.split("x"))
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-                cap.set(cv2.CAP_PROP_FPS, settings.fps)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                for prop, value in ((cv2.CAP_PROP_FRAME_WIDTH, w), (cv2.CAP_PROP_FRAME_HEIGHT, h),
+                                    (cv2.CAP_PROP_FPS, settings.fps), (cv2.CAP_PROP_BUFFERSIZE, 1)):
+                    if cancel.is_set():
+                        return None
+                    cap.set(prop, value)
                 for _ in range(3):
                     if cancel.is_set():
                         return None
@@ -140,6 +141,8 @@ class Pipeline:
             cap.release()
 
     def infer(self):
+        if self.cancel.is_set():
+            return
         tracker = Tracker(self.settings.confidence, self.settings.performance)
         rate = Rate()
         try:

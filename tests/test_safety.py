@@ -83,6 +83,19 @@ class SafetyTests(unittest.TestCase):
         self.w.change("dominant", "Right")
         self.assertEqual(self.w.primary_hand.currentData(), "Right")
 
+    def test_reselecting_current_options_keeps_session(self):
+        self.frame()
+        self.w.output.arm()
+        hand = self.w.primary_hand
+        hand.activated.emit(hand.currentIndex())
+        self.assertTrue(self.w.armed)
+        self.w.navigate(3, False)
+        camera = self.w.fields["camera"]
+        camera.activated.emit(camera.currentIndex())
+        self.assertTrue(self.w.live)
+        camera.activated.emit(camera.findData(1))
+        self.assertIsNone(self.w.pipe)
+
     def test_capture_failure(self):
         self.drag()
         self.w.pipe.errors.put("Read failure")
@@ -115,9 +128,36 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(self.w.armed)
         self.assertFalse(self.guard.state[0])
 
+    def test_delayed_preview_accepts_only_a_fresh_frame(self):
+        self.frame()
+        self.w.navigate(3, False)
+        self.w.last_frame -= 1
+        self.frame()
+        self.assertTrue(self.w.live)
+        self.w.last_frame -= 1
+        self.frame(.25)
+        self.assertIsNone(self.w.pipe)
+
+    def test_delayed_control_stops_even_with_a_fresh_frame(self):
+        self.drag()
+        self.w.last_frame -= 1
+        self.frame()
+        self.assertFalse(self.guard.state[0])
+        self.assertIsNone(self.w.pipe)
+
     def test_expired_result(self):
         self.frame(.25)
         self.assertFalse(self.w.live)
+
+    def test_expired_frame_cancels_pinch_and_releases_drag(self):
+        self.drag()
+        self.w.machine.pinched = self.w.machine.dragging = True
+        self.w.last_frame -= .30
+        previous = self.w.last_frame
+        self.frame(.22)
+        self.assertFalse(self.w.machine.pinched)
+        self.assertFalse(self.guard.state[0])
+        self.assertEqual(self.w.last_frame, previous)
 
     def test_unavailable_shortcut(self):
         self.frame()
@@ -196,14 +236,35 @@ class SafetyTests(unittest.TestCase):
         QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(140, 105))
         self.assertEqual(self.w.cfg.area, (.2, .2, .35, .35))
 
+    def test_interrupted_calibration_never_commits(self):
+        view = self.w.area_view
+        view.resize(400, 300)
+        QTest.mousePress(view, Qt.LeftButton, pos=QPoint(80, 60))
+        QTest.mousePress(view, Qt.RightButton, pos=QPoint(200, 150))
+        QTest.mouseRelease(view, Qt.RightButton, pos=QPoint(200, 150))
+        self.assertEqual(self.w.cfg.area, Settings.area)
+        view.clear()
+        QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(300, 200))
+        self.assertEqual(self.w.cfg.area, Settings.area)
+
     def test_corrupt_preferences(self):
         self.path.write_text("bad JSON")
         another = Window(self.path)
         try:
             self.assertEqual(another.cfg, Settings())
             self.assertIn("Using defaults", another.alert.text())
+            another.save()
+            self.assertTrue(another.alert.isHidden())
         finally:
             another.close()
+
+    def test_failed_save_preserves_file_and_removes_partial_copy(self):
+        Settings().save(self.path)
+        with patch("airpointer.config.json.dump", side_effect=OSError("Disk full")):
+            self.w.save()
+        self.assertIn("Disk full", self.w.alert.text())
+        self.assertEqual(Settings.load(self.path), Settings())
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_busy_desktop(self):
         self.w.output.arm()

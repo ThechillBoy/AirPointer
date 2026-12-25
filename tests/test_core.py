@@ -40,6 +40,26 @@ class TestGestures(unittest.TestCase):
                 self.assertFalse(self.feed(pinch, 3, dt=1/15))
                 self.assertEqual(self.feed("neutral", 2, dt=1/15), [("click", button)])
 
+    def test_open_pose_change_does_not_extend_pinch(self):
+        self.feed("point")
+        self.feed("index", 11)
+        self.assertFalse(self.feed("neutral", 1))
+        self.assertEqual(self.feed("point", 1), [("click", "Left")])
+
+    def test_brief_release_does_not_confirm_a_later_pinch(self):
+        self.feed("point")
+        self.feed("index")
+        self.assertFalse(self.feed("neutral", 1))
+        self.assertFalse(self.feed("index", 1))
+        self.assertFalse(self.feed("point", 1))
+        self.assertEqual(self.feed("point", 1), [("click", "Left")])
+
+    def test_repeated_clicks_after_confirmed_point(self):
+        self.feed("point", dt=1/15)
+        for _ in range(2):
+            self.feed("middle", dt=1/15)
+            self.assertEqual(self.feed("point", 2, dt=1/15), [("click", "Right")])
+
     def test_cooldown(self):
         self.cfg.cooldown = 1000
         self.feed("point")
@@ -145,6 +165,12 @@ class TestGestures(unittest.TestCase):
         self.feed("two")
         self.assertEqual(self.feed("two", y=.45), [("vertical", 120)])
 
+    def test_interrupted_scroll_requires_new_motion(self):
+        self.feed("two", y=.3)
+        self.feed("neutral", 1, y=.5)
+        self.assertFalse(self.feed("two", y=.7))
+        self.assertEqual(self.feed("two", y=.65), [("vertical", 120)])
+
     def test_secondary(self):
         self.cfg.secondary = True
         self.feed("palm", 6)
@@ -160,6 +186,13 @@ class TestGestures(unittest.TestCase):
         self.feed("palm", 2)
         self.assertFalse(self.feed("palm", alt=pose("point", x=.55)))
         self.assertEqual(self.feed("palm", alt=pose("point", x=.75)), [("switch", None)])
+
+    def test_secondary_tracking_jump_is_not_a_swipe(self):
+        self.cfg.secondary = True
+        self.feed("palm", 6)
+        self.feed("palm", alt=pose("point", x=.15))
+        self.assertFalse(self.feed("palm", alt=pose("point", x=.85)))
+        self.assertEqual(self.feed("palm", alt=pose("point", x=.65)), [("switch", None)])
 
 
 class TestInfrastructure(unittest.TestCase):
@@ -181,6 +214,24 @@ class TestInfrastructure(unittest.TestCase):
         self.assertIsNotNone(cursor.update((.5, .5), 0))
         self.assertIsNone(cursor.update((.501, .5), .03))
         self.assertIsNotNone(cursor.update((.6, .6), .06))
+
+    def test_dead_zone_allows_reaching_edges_without_jitter(self):
+        screen = Display(-1920, 0, 1920, 1080)
+        cursor = Cursor(Settings(smoothing=0), [screen])
+        cursor.update((.879, .879), 0)
+        self.assertEqual(cursor.update((1., 1.), .04), (-1, 1079))
+        self.assertIsNone(cursor.update((1., 1.), .08))
+        self.assertIsNone(cursor.update((1., .879), .12))
+        cursor.update((.121, .121), .16)
+        self.assertEqual(cursor.update((0., 0.), .20), (-1920, 0))
+
+    def test_dead_zone_distinguishes_monitor_gap_from_shared_edge(self):
+        cfg = Settings(area=(0., 0., 1., 1.), smoothing=0)
+        cursor = Cursor(cfg, [Display(-1024, 0, 1024, 768), Display(0, 0, 1920, 1080)])
+        cursor.update((.1, 765/1079), 0)
+        self.assertEqual(cursor.update((.1, 1.), .04), (-730, 767))
+        cursor.update((1022/2943, .5), .08)
+        self.assertIsNone(cursor.update((1024/2943, .5), .12))
 
     def test_interlock(self):
         self.assertEqual(ctypes.sizeof(Input), 40)

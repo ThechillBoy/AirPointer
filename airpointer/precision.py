@@ -96,7 +96,16 @@ class Cursor:
         raw = map_point(point, cfg.area, self.screen, cfg.sensitivity)
         pos = self.filter.filter(raw, now, cfg.smoothing)
         pixel = on_screen(tuple(round(v) for v in pos), self.screens)
-        if self.last is None or dist(pixel, self.last) > cfg.dead_zone:
-            self.last = pixel
-            return pixel
-        return None
+        if self.last is not None and dist(pixel, self.last) <= cfg.dead_zone:
+            # Allow the last step onto an edge only if the next pixel is off all displays.
+            for axis, (current, previous) in enumerate(zip(pixel, self.last)):
+                if current == previous:
+                    continue
+                neighbor = list(pixel)
+                neighbor[axis] += 1 if current > previous else -1
+                if on_screen(neighbor, self.screens) != tuple(neighbor):
+                    break
+            else:
+                return None
+        self.last = pixel
+        return pixel

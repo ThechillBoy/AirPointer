@@ -97,6 +97,7 @@ class View(QWidget):
         self.update()
 
     def clear(self, message="Camera is off"):
+        self.start = self.box = None
         self.frame, self.message = None, message
         self.hands = []
         self.update()
@@ -118,7 +119,7 @@ class View(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.start:
+        if self.start and event.button() == Qt.LeftButton:
             self.mouseMoveEvent(event)
             x, y, r, b = self.box
             if min(r - x, b - y) >= MIN_AREA_SPAN:

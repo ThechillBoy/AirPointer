@@ -101,10 +101,10 @@ class Settings:
         data = asdict(self)
         type(self).parse(data)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8",
-                                         delete=False) as tmp:
-            json.dump(data, tmp, indent=2, allow_nan=False)
+        tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
         try:
+            with tmp:
+                json.dump(data, tmp, indent=2, allow_nan=False)
             os.replace(tmp.name, path)
         finally:
             Path(tmp.name).unlink(missing_ok=True)

@@ -1,6 +1,6 @@
 """Temporal arbitration for two hands. Returned actions have no side effects."""
 from math import dist
-from .config import BINDINGS, DISABLED
+from .config import BINDINGS, DISABLED, MOTIONS
 from .precision import Cursor
 from .recognition import recognize
 
@@ -25,6 +25,7 @@ class Machine:
         self.ready = False
         self.cursor.reset()
         self.last_palm = None
+        self.last_other = None
         self.label = "Waiting for hand"
         self.action = ""
         self.ratio = None
@@ -62,14 +63,19 @@ class Machine:
         self.last_stamp = now
         name = pose.name
         self.ratio = pose.index_gap
+        if other and self.last_other and dist(other.palm, self.last_other) > .28:
+            other = None
+        self.last_other = other.palm if other else None
         if (not self.paused and name == "palm" and self.cfg.secondary and other
                 and "alt_" + other.name in BINDINGS):
             pose = other
             name = "alt_" + other.name
         out = []
         if name != self.candidate:
-            # A returning second hand needs a fresh motion origin.
-            if self.active and self.active.startswith("alt_"):
+            # Opening fingers can change pose before the release is confirmed.
+            if self.pinched and self.candidate == self.active:
+                self.release_start = now
+            if self.active and (self.active.startswith("alt_") or self.action in MOTIONS):
                 self.active = None
             self.candidate, self.since, self.count = name, now, 1
         else:
@@ -86,20 +92,19 @@ class Machine:
                 return [("up", None)]
             # Click only after a clear release, never on loss or a competing pinch.
             if self.pinched:
-                if name in ("index", "middle", "fist") or name.startswith("alt_"):
+                gap = pose.index_gap if self.active == "index" else pose.middle_gap
+                if (name in ("index", "middle", "fist") or name.startswith("alt_")
+                        or gap <= self.cfg.pinch + .12):
                     self.pinched = False
                     self.active = None
                     self.ready = False
-                elif age >= .035 and self.count >= 2:
-                    gap = pose.index_gap if self.active == "index" else pose.middle_gap
-                    # Release confirmation time is not part of the pinch.
-                    if (gap > self.cfg.pinch + .12
-                            and self.since - self.press_time < self.cfg.hold_ms / 1000
+                elif now - self.release_start >= .035:
+                    if (self.release_start - self.press_time < self.cfg.hold_ms / 1000
                             and dist(self.anchor, pose.palm) < .09):
                         out = self.fire(self.cfg.bindings[self.active], now)
                     self.active = None
                     self.pinched = False
-                    self.ready = False
+                    self.ready = name in ("point", "neutral", "palm") and age >= delay
                     return out
                 else:
                     return []
@@ -155,7 +160,7 @@ class Machine:
                 self.move(target, now, out)
         elif self.action == "Move cursor":
             self.move(pose.tip, now, out)
-        elif self.action in ("Vertical scroll", "Horizontal scroll", "Volume", "Switch by swipe"):
+        elif self.action in MOTIONS:
             out.extend(self.motion(pose.palm, now))
         return out
 

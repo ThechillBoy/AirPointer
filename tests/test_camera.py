@@ -2,7 +2,7 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from airpointer.camera import open_device, Rate
+from airpointer.camera import open_device, Pipeline, Rate
 from airpointer.config import Settings
 
 
@@ -30,6 +30,22 @@ class DeviceTests(TestCase):
         with patch("airpointer.camera.cv2.VideoCapture") as constructor:
             self.assertIsNone(open_device(Settings(), stopped))
             constructor.assert_not_called()
+
+    def test_stop_during_camera_open_skips_configuration(self):
+        stopped = Event()
+        with patch("airpointer.camera.cv2.VideoCapture") as constructor:
+            device = constructor.return_value
+            device.open.side_effect = lambda *_: stopped.set() or True
+            self.assertIsNone(open_device(Settings(), stopped))
+            device.release.assert_called_once()
+            device.set.assert_not_called()
+
+    def test_stop_before_inference_skips_model_setup(self):
+        pipeline = Pipeline(Settings())
+        pipeline.stop()
+        with patch("airpointer.camera.Tracker") as tracker:
+            pipeline.infer()
+            tracker.assert_not_called()
 
     def test_manual_selection_does_not_switch_camera(self):
         dev = Mock()

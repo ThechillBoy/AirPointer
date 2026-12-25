@@ -51,7 +51,7 @@ class Window(QMainWindow, Pages):
         self.navigate(0, False)
         self.diag.write("Ready. Camera and desktop control are off.")
         if error:
-            self.warn(error)
+            self.warn(error, "save")
 
     def refresh(self):
         self.setStyleSheet(theme(self.cfg.theme))
@@ -116,6 +116,9 @@ class Window(QMainWindow, Pages):
         self.saver.start(250)
 
     def change(self, key, value):
+        current = self.cfg.bindings[key] if key in BINDINGS else getattr(self.cfg, key)
+        if current == value:
+            return
         if key == "dominant" and (self.armed or self.pending):
             self.pause()
         if key in ("camera", "resolution", "fps", "performance", "confidence"):
@@ -352,14 +355,20 @@ class Window(QMainWindow, Pages):
                 self.fail(self.pipe.errors.get() if not self.pipe.errors.empty()
                           else "Camera session ended.")
                 return
-            if (self.live and now - self.last_frame > .40) or (not self.live and now - self.started > 18):
+            result = self.pipe.output.pop()
+            fresh = result is not None and now - result.stamp <= .20
+            timed_out = now - self.last_frame > .40 if self.live else now - self.started > 18
+            # A modal dialog can stall the preview timer while capture continues.
+            if timed_out and (self.armed or self.pending or not fresh):
                 self.fail("Camera or tracking stalled. Check the camera and start a new preview.")
                 return
             self.check_safety(now)
-            if not self.pipe:
+            if not self.pipe or result is None:
                 return
-            result = self.pipe.output.pop()
-            if result is None or now - result.stamp > .20:
+            if not fresh:
+                events = self.machine.lost()
+                if events and self.armed:
+                    self.output.apply(events)
                 return
             self.last_frame = result.stamp
             if not self.live:
